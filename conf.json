@@ -1,0 +1,6 @@
+{
+  "DbServer": "localhost",
+  "DbName": "production_db",
+  "DbUser": "admin",
+  "SecretVaultRef": "arn:aws:secretsmanager:region:account:secret:app-secrets"
+}
