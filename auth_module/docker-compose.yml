@@ -1,0 +1,65 @@
+version: '3.9'
+
+services:
+
+  mariadb:
+    image: mariadb:11.3
+    container_name: ios_auth_mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: rootsecret
+      MARIADB_DATABASE:      ios_auth
+      MARIADB_USER:          auth_user
+      MARIADB_PASSWORD:      supersecret
+    ports:
+      - "3306:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./auth_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: ios_auth_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass redissecret
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redissecret", "ping"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ios_auth_api
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_HOST:        mariadb
+      REDIS_URL:      redis://:redissecret@redis:6379
+    ports:
+      - "3000:3000"
+
+volumes:
+  mariadb_data:
+  redis_data:
