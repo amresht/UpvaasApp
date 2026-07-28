@@ -136,10 +136,11 @@ export async function generateBackupCodes(userId, count = 10) {
   await withTransaction(async (conn) => {
     await conn.execute(`DELETE FROM mfa_backup_codes WHERE user_id = ?`, [userId]);
     for (const code of codes) {
+      const lookupHash = sha256(code);
       const hash = await hashPassword(code);
       await conn.execute(
-        `INSERT INTO mfa_backup_codes (user_id, code_hash) VALUES (?, ?)`,
-        [userId, hash]
+        `INSERT INTO mfa_backup_codes (user_id, lookup_hash, code_hash) VALUES (?, ?, ?)`,
+        [userId, lookupHash, hash]
       );
     }
   });
@@ -147,22 +148,103 @@ export async function generateBackupCodes(userId, count = 10) {
   return codes;  // shown once — user must save them
 }
 
-export async function verifyBackupCode(userId, rawCode) {
-  const stored = await query(
+export async function upgradeRemainingLegacyBackupCodes(userId) {
+  const legacyCodes = await query(
     `SELECT id, code_hash FROM mfa_backup_codes
-     WHERE user_id = ? AND used_at IS NULL`,
+     WHERE user_id = ? AND lookup_hash IS NULL AND used_at IS NULL`,
     [userId]
   );
+  if (legacyCodes.length === 0) return;
 
-  for (const row of stored) {
+  // Generate new codes for the remaining ones
+  const newCodes = Array.from({ length: legacyCodes.length }, () =>
+    randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()
+  );
+
+  await withTransaction(async (conn) => {
+    // Delete the remaining legacy codes
+    await conn.execute(
+      `DELETE FROM mfa_backup_codes WHERE user_id = ? AND lookup_hash IS NULL AND used_at IS NULL`,
+      [userId]
+    );
+    // Insert new codes in indexed format
+    for (const code of newCodes) {
+      const lookupHash = sha256(code);
+      const hash = await hashPassword(code);
+      await conn.execute(
+        `INSERT INTO mfa_backup_codes (user_id, lookup_hash, code_hash) VALUES (?, ?, ?)`,
+        [userId, lookupHash, hash]
+      );
+    }
+  });
+}
+
+export async function verifyBackupCode(userId, rawCode) {
+  const failedAttemptsKey = `failed_backup_attempts:${userId}`;
+  
+  // Rate Limiting Guardrail
+  const failedAttempts = await rget(failedAttemptsKey);
+  if (failedAttempts && Number(failedAttempts) >= 5) {
+    throw Object.assign(new Error('Too many failed backup code attempts. Please try again later.'), { statusCode: 429 });
+  }
+
+  // Fast Lookup with SHA-256
+  const fastHash = sha256(rawCode);
+  const row = await queryOne(
+    `SELECT id, code_hash FROM mfa_backup_codes
+     WHERE user_id = ? AND lookup_hash = ? AND used_at IS NULL`,
+    [userId, fastHash]
+  );
+
+  if (row) {
     if (await verifyPassword(row.code_hash, rawCode)) {
       await query(
         `UPDATE mfa_backup_codes SET used_at = NOW() WHERE id = ?`,
         [row.id]
       );
+      await rdel(failedAttemptsKey);
+      return true;
+    } else {
+      await rincr(failedAttemptsKey, 15 * 60);
+      throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
+    }
+  }
+
+  // Dual-Format Fallback for Legacy unindexed codes
+  // Guard legacy fallback to active users only
+  const user = await queryOne(
+    `SELECT is_active FROM users WHERE id = ? AND deleted_at IS NULL`,
+    [userId]
+  );
+  if (!user || !user.is_active) {
+    await rincr(failedAttemptsKey, 15 * 60);
+    throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
+  }
+
+  const legacyCodes = await query(
+    `SELECT id, code_hash FROM mfa_backup_codes
+     WHERE user_id = ? AND lookup_hash IS NULL AND used_at IS NULL`,
+    [userId]
+  );
+
+  for (const legacy of legacyCodes) {
+    if (await verifyPassword(legacy.code_hash, rawCode)) {
+      await query(
+        `UPDATE mfa_backup_codes SET used_at = NOW() WHERE id = ?`,
+        [legacy.id]
+      );
+      await rdel(failedAttemptsKey);
+
+      // Trigger background migration of remaining codes to indexed format
+      upgradeRemainingLegacyBackupCodes(userId).catch(err => {
+        console.error('[Migration] Background legacy backup code upgrade failed:', err);
+      });
+
       return true;
     }
   }
+
+  await rincr(failedAttemptsKey, 15 * 60);
   throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
 }
 
