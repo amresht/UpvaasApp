@@ -3,10 +3,14 @@ version: '3.9'
 services:
 
   mariadb:
-    image: mariadb:11.3
+    image: yobasystems/alpine-mariadb:latest
     container_name: ios_auth_mariadb
     restart: unless-stopped
     environment:
+      MYSQL_ROOT_PASSWORD: rootsecret
+      MYSQL_DATABASE:      ios_auth
+      MYSQL_USER:          auth_user
+      MYSQL_PASSWORD:      supersecret
       MARIADB_ROOT_PASSWORD: rootsecret
       MARIADB_DATABASE:      ios_auth
       MARIADB_USER:          auth_user
@@ -17,7 +21,7 @@ services:
       - mariadb_data:/var/lib/mysql
       - ./auth_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-prootsecret"]
       interval: 10s
       timeout:  5s
       retries:  5
