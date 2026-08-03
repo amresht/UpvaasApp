@@ -1,10 +1,10 @@
 // src/services/auth.service.js
 import { randomUUID }  from 'crypto';
-import { config }      from '../config/index.js';
+import { config }      from './config.js';
 import { hashPassword, verifyPassword, sha256, randomToken }
-                       from '../utils/crypto.js';
-import { query, queryOne, withTransaction } from '../db/pool.js';
-import { RedisKeys, rset, rget, rdel, rincr } from '../db/redis.js';
+                       from './crypto.js';
+import { query, queryOne, withTransaction } from './pool.js';
+import { RedisKeys, rset, rget, rdel, rincr } from './redis.js';
 import {
   signAccessToken, createRefreshToken,
   blacklistJwt, cacheRefreshToken, evictRefreshToken,

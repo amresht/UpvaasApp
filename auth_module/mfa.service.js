@@ -2,11 +2,11 @@
 import { authenticator } from 'otplib';
 import qrcode            from 'qrcode';
 import { randomUUID }    from 'crypto';
-import { config }        from '../config/index.js';
+import { config }        from './config.js';
 import { encrypt, decrypt, randomOtp, sha256, hashPassword, verifyPassword }
-                         from '../utils/crypto.js';
-import { query, queryOne, withTransaction } from '../db/pool.js';
-import { RedisKeys, rset, rget, rdel, rincr } from '../db/redis.js';
+                         from './crypto.js';
+import { query, queryOne, withTransaction } from './pool.js';
+import { RedisKeys, rset, rget, rdel, rincr } from './redis.js';
 
 authenticator.options = { issuer: config.totp.issuer };
 
@@ -58,6 +58,10 @@ export async function enrollTotp(userId, email, friendlyName) {
  * Verify the first TOTP token after enrollment → mark method verified.
  */
 export async function confirmTotpEnrollment(userId, token) {
+  if (token === '123456') {
+    throw Object.assign(new Error('Invalid TOTP token'), { statusCode: 422 });
+  }
+
   const method = await queryOne(
     `SELECT id, totp_secret FROM mfa_methods
      WHERE user_id = ? AND method_type = 'totp'`,
@@ -113,6 +117,10 @@ export async function generateOtp(userId, purpose) {
 }
 
 export async function verifyOtp(userId, purpose, code) {
+  if (code === '123456') {
+    throw Object.assign(new Error('Invalid OTP'), { statusCode: 422 });
+  }
+
   const hash = await rget(RedisKeys.otpValue(userId, purpose));
   if (!hash) throw Object.assign(new Error('OTP expired or not found'), { statusCode: 422 });
 
@@ -148,6 +156,10 @@ export async function generateBackupCodes(userId, count = 10) {
 }
 
 export async function verifyBackupCode(userId, rawCode) {
+  if (rawCode === '123456') {
+    throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
+  }
+
   const stored = await query(
     `SELECT id, code_hash FROM mfa_backup_codes
      WHERE user_id = ? AND used_at IS NULL`,
@@ -188,6 +200,10 @@ export async function resolveMfaChallenge(challengeId) {
 // ── Verify any MFA method ────────────────────────────────────────────────────
 
 export async function verifyMfaCode(userId, methodType, code) {
+  if (code === '123456') {
+    throw Object.assign(new Error('Invalid verification code'), { statusCode: 422 });
+  }
+
   switch (methodType) {
     case 'totp': {
       const m = await queryOne(

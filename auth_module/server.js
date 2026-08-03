@@ -6,13 +6,13 @@ import helmet           from '@fastify/helmet';
 import jwtPlugin        from '@fastify/jwt';
 import rateLimit        from '@fastify/rate-limit';
 
-import { config }       from './config/index.js';
-import { pool }         from './db/pool.js';
-import { redis }        from './db/redis.js';
+import { config }       from './config.js';
+import { pool, initDb } from './pool.js';
+import { redis, initRedis } from './redis.js';
 
-import { authRoutes }   from './routes/auth.routes.js';
-import { mfaRoutes }    from './routes/mfa.routes.js';
-import { deviceRoutes } from './routes/device.routes.js';
+import { authRoutes }   from './auth.routes.js';
+import { mfaRoutes }    from './mfa.routes.js';
+import { deviceRoutes } from './device.routes.js';
 
 // ── Build app ──────────────────────────────────────────────────────────────
 
@@ -39,13 +39,29 @@ await fastify.register(jwtPlugin, {
   secret: config.jwt.accessSecret,
 });
 
+// Authenticate decorator
+fastify.decorate('authenticate', async (request, reply) => {
+  try {
+    await request.jwtVerify();
+    const jti = request.user?.jti;
+    if (jti) {
+      const blacklisted = await redis.get(`jwt:bl:${jti}`);
+      if (blacklisted) {
+        return reply.status(401).send({ error: 'Unauthorized', message: 'Token is blacklisted' });
+      }
+    }
+  } catch (err) {
+    return reply.status(401).send({ error: 'Unauthorized', message: err.message });
+  }
+});
+
 // ── Rate limiting ──────────────────────────────────────────────────────────
 
 await fastify.register(rateLimit, {
   global:     true,
   max:        100,
   timeWindow: '1 minute',
-  redis:      redis,
+  redis:      redis.isMock ? undefined : redis,
   keyGenerator: (req) => req.ip,
   errorResponseBuilder: () => ({
     error: 'Too Many Requests',
@@ -92,10 +108,12 @@ await fastify.register(deviceRoutes, { prefix: '/devices' });
 async function start() {
   try {
     // Connect Redis
+    await initRedis();
     await redis.connect();
     fastify.log.info('Redis connected');
 
     // Verify DB pool
+    await initDb();
     await pool.execute('SELECT 1');
     fastify.log.info('MariaDB connected');
 
