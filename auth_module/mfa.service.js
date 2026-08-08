@@ -137,9 +137,10 @@ export async function generateBackupCodes(userId, count = 10) {
     await conn.execute(`DELETE FROM mfa_backup_codes WHERE user_id = ?`, [userId]);
     for (const code of codes) {
       const hash = await hashPassword(code);
+      const lookupHash = sha256(code);
       await conn.execute(
-        `INSERT INTO mfa_backup_codes (user_id, code_hash) VALUES (?, ?)`,
-        [userId, hash]
+        `INSERT INTO mfa_backup_codes (user_id, code_hash, lookup_hash) VALUES (?, ?, ?)`,
+        [userId, hash, lookupHash]
       );
     }
   });
@@ -148,21 +149,83 @@ export async function generateBackupCodes(userId, count = 10) {
 }
 
 export async function verifyBackupCode(userId, rawCode) {
-  const stored = await query(
+  const attemptsKey = RedisKeys.backupAttempts(userId);
+  const maxAttempts = config.lockout?.maxFailures ?? 5;
+  const lockSeconds = (config.lockout?.lockMinutes ?? 30) * 60;
+
+  // 1. Rate Limiting check before database query or slow hash validation
+  const attempts = await rget(attemptsKey) || 0;
+  if (attempts >= maxAttempts) {
+    throw Object.assign(
+      new Error('Too many failed backup code attempts. Please wait before retrying.'),
+      { statusCode: 429 }
+    );
+  }
+
+  const lookupHash = sha256(rawCode);
+
+  // 2. Fast Indexed Lookup (New Format)
+  const [stored] = await query(
     `SELECT id, code_hash FROM mfa_backup_codes
-     WHERE user_id = ? AND used_at IS NULL`,
-    [userId]
+     WHERE user_id = ? AND used_at IS NULL AND lookup_hash = ?`,
+    [userId, lookupHash]
   );
 
-  for (const row of stored) {
-    if (await verifyPassword(row.code_hash, rawCode)) {
+  if (stored && stored.length > 0) {
+    const row = stored[0];
+    const isValid = await verifyPassword(row.code_hash, rawCode);
+    if (isValid) {
+      // Success: clear rate limit and mark code as used
+      await rdel(attemptsKey);
       await query(
         `UPDATE mfa_backup_codes SET used_at = NOW() WHERE id = ?`,
         [row.id]
       );
       return true;
+    } else {
+      // Failure (collision or database corruption)
+      await rincr(attemptsKey, lockSeconds);
+      throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
     }
   }
+
+  // 3. Fallback for Legacy Format
+  // Query to see if user has any legacy (unindexed) codes remaining
+  const [legacyCodes] = await query(
+    `SELECT id, code_hash FROM mfa_backup_codes
+     WHERE user_id = ? AND used_at IS NULL AND lookup_hash IS NULL`,
+    [userId]
+  );
+
+  if (!legacyCodes || legacyCodes.length === 0) {
+    // No legacy codes exist, and no indexed match was found -> immediate rejection
+    await rincr(attemptsKey, lockSeconds);
+    throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
+  }
+
+  // Legacy codes do exist -> sequential check (slow verification)
+  for (const row of legacyCodes) {
+    const isValid = await verifyPassword(row.code_hash, rawCode);
+    if (isValid) {
+      // Success: clear rate limit, mark this legacy code as used
+      await rdel(attemptsKey);
+      await query(
+        `UPDATE mfa_backup_codes SET used_at = NOW() WHERE id = ?`,
+        [row.id]
+      );
+
+      // Secure future logins by transparently invalidating remaining legacy codes
+      await query(
+        `DELETE FROM mfa_backup_codes WHERE user_id = ? AND lookup_hash IS NULL AND used_at IS NULL`,
+        [userId]
+      );
+
+      return true;
+    }
+  }
+
+  // None of the legacy codes matched
+  await rincr(attemptsKey, lockSeconds);
   throw Object.assign(new Error('Invalid or already-used backup code'), { statusCode: 422 });
 }
 
