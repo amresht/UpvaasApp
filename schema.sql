@@ -160,6 +160,42 @@ CREATE TABLE fasting_sessions (
     INDEX idx_sessions_status (status)
 ) ENGINE=InnoDB;
 
+-- =========================================================
+-- TRIGGERS FOR FASTING SESSIONS
+-- =========================================================
+
+DELIMITER //
+
+CREATE TRIGGER before_fasting_sessions_insert
+BEFORE INSERT ON fasting_sessions
+FOR EACH ROW
+BEGIN
+    IF NEW.status = 'running' AND EXISTS (
+        SELECT 1 
+        FROM fasting_sessions 
+        WHERE user_id = NEW.user_id AND status = 'running'
+    ) THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'User already has an active fasting session';
+    END IF;
+END //
+
+CREATE TRIGGER before_fasting_sessions_update
+BEFORE UPDATE ON fasting_sessions
+FOR EACH ROW
+BEGIN
+    IF NEW.status = 'running' AND EXISTS (
+        SELECT 1 
+        FROM fasting_sessions 
+        WHERE user_id = NEW.user_id AND status = 'running' AND session_id <> NEW.session_id
+    ) THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'User already has an active fasting session';
+    END IF;
+END //
+
+DELIMITER ;
+
 -- Optional: stages metadata (fat burning, ketosis, autophagy) tied to elapsed hours,
 -- used to show progress visuals during a running fast
 CREATE TABLE fasting_stages (
