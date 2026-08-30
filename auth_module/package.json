@@ -1,0 +1,28 @@
+{
+  "name": "ios-auth-api",
+  "version": "1.0.0",
+  "description": "iOS Auth API - Fastify + MariaDB + Redis",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^8.5.0",
+    "@fastify/helmet": "^11.1.1",
+    "@fastify/jwt": "^7.2.4",
+    "@fastify/rate-limit": "^8.0.3",
+    "@fastify/swagger": "^8.14.0",
+    "@fastify/swagger-ui": "^2.1.0",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.5",
+    "ioredis": "^5.4.1",
+    "mysql2": "^3.9.8",
+    "otplib": "^12.0.1",
+    "pino-pretty": "^10.3.1",
+    "qrcode": "^1.5.3",
+    "fastify": "^4.28.1"
+  }
+}
