@@ -1,0 +1,16 @@
+{
+  "name": "upvaas-app-workspace",
+  "version": "1.0.0",
+  "description": "UpvaasApp Workspace with standardized setup & pre-commit validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "init": "npm run setup",
+    "build": "cd auth_module && npm install",
+    "start": "cd auth_module && npm run start",
+    "dev": "cd auth_module && npm run dev",
+    "test": "cd auth_module && npm test && node ../scripts/validate-workspace.js",
+    "validate": "node scripts/validate-workspace.js"
+  }
+}

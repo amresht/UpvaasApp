@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment configuration
+.env
+
+# Build & System
+.DS_Store
+*.log
+
+# Xcode / iOS
+build/
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj

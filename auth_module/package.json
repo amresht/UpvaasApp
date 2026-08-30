@@ -1,0 +1,29 @@
+{
+  "name": "auth-module",
+  "version": "1.0.0",
+  "description": "Production-grade authentication API for iOS apps with full MFA support",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "NODE_ENV=test node --test test/*.test.js",
+    "validate": "node ../scripts/validate-workspace.js",
+    "setup": "node ../scripts/setup.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^8.5.0",
+    "@fastify/helmet": "^11.1.1",
+    "@fastify/jwt": "^7.2.4",
+    "@fastify/rate-limit": "^9.0.1",
+    "argon2": "^0.40.1",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.5",
+    "fastify": "^4.28.1",
+    "ioredis": "^5.4.1",
+    "mysql2": "^3.9.8",
+    "otplib": "^12.0.1",
+    "pino-pretty": "^11.0.0",
+    "qrcode": "^1.5.3"
+  }
+}

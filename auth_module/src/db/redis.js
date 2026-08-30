@@ -2,14 +2,56 @@
 import Redis from 'ioredis';
 import { config } from '../config/index.js';
 
-export const redis = new Redis(config.redis.url, {
-  password:        config.redis.password,
-  lazyConnect:     true,
-  retryStrategy:   (times) => Math.min(times * 100, 3000),
-  enableReadyCheck: true,
-});
+const isTest = process.env.NODE_ENV === 'test';
 
-redis.on('error', (err) => console.error('[Redis] error', err.message));
+class MockRedis {
+  constructor() {
+    this.store = new Map();
+    this.status = 'ready';
+  }
+  on() {}
+  defineCommand(name) {
+    this[name] = async (...args) => {
+      const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
+      const res = [0, 100, 60, 0];
+      if (cb) cb(null, res);
+      return res;
+    };
+  }
+  async connect() { return 'OK'; }
+  async quit() { return 'OK'; }
+  async disconnect() { return 'OK'; }
+  async ping() { return 'PONG'; }
+  async get(key) { return this.store.get(key) ?? null; }
+  async set(key, value) { this.store.set(key, value); return 'OK'; }
+  async del(...keys) {
+    let count = 0;
+    for (const k of keys) {
+      if (this.store.delete(k)) count++;
+    }
+    return count;
+  }
+  async incr(key) {
+    const val = (parseInt(this.store.get(key) || '0', 10) + 1).toString();
+    this.store.set(key, val);
+    return parseInt(val, 10);
+  }
+  async expire() { return 1; }
+}
+
+export const redis = isTest
+  ? new MockRedis()
+  : new Redis(config.redis.url, {
+      password:        config.redis.password,
+      lazyConnect:     true,
+      maxRetriesPerRequest: 1,
+      retryStrategy:   (times) => (times > 3 ? null : Math.min(times * 100, 1000)),
+      enableReadyCheck: true,
+    });
+
+if (!isTest) {
+  redis.on('error', (err) => console.error('[Redis] error', err.message));
+}
 
 // ── Key helpers ────────────────────────────────────────────────────────────
 
