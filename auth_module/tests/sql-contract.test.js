@@ -1,6 +1,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, query } from '../db/pool.js';
+import { redis } from '../db/redis.js';
 import {
   register, getUserProfile, changePassword,
   requestPasswordReset, resetPassword,
@@ -34,6 +35,7 @@ describe('SQL Schema Contract & Compatibility Validation', () => {
   after(async () => {
     if (dbAvailable) {
       await pool.end().catch(() => {});
+      await redis.quit().catch(() => {});
     }
   });
 

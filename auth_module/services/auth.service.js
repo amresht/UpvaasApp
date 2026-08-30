@@ -21,7 +21,7 @@ export async function register(dto) {
 
   const passwordHash = await hashPassword(dto.password);
 
-  const [result] = await query(
+  const result = await query(
     `INSERT INTO users (uuid, email, password_hash, full_name, phone)
      VALUES (UUID(), ?, ?, ?, ?)`,
     [dto.email, passwordHash, dto.full_name ?? null, dto.phone ?? null]
