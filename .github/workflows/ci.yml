@@ -1,0 +1,94 @@
+name: Continuous Integration - OpenAPI Spec & SQL Schema Validation
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  ci-pipeline:
+    name: CI Pipeline (SQL Contract & OpenAPI Validation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    services:
+      mariadb:
+        image: mariadb:11.3
+        env:
+          MARIADB_ROOT_PASSWORD: rootsecret
+          MARIADB_DATABASE: bodyfast_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'auth_module/package-lock.json'
+
+      - name: Install MariaDB Client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mariadb-client
+
+      - name: Load SQL Database Schema
+        run: |
+          mariadb -h 127.0.0.1 -u root -prootsecret bodyfast_db < schema.sql
+
+      - name: Install Dependencies
+        run: |
+          cd auth_module
+          npm ci || npm install
+
+      - name: Run SQL Contract & OpenAPI Specification Tests
+        env:
+          CI: "true"
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "3306"
+          DB_USER: "root"
+          DB_PASSWORD: "rootsecret"
+          DB_NAME: "bodyfast_db"
+          REDIS_URL: "redis://127.0.0.1:6379"
+          JWT_ACCESS_SECRET: "test_jwt_access_secret_key_32_characters_long"
+          JWT_REFRESH_SECRET: "test_jwt_refresh_secret_key_32_characters_long"
+          ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        run: |
+          cd auth_module
+          npm test
+
+      - name: Validate Dynamic OpenAPI Spec Endpoint
+        env:
+          CI: "true"
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "3306"
+          DB_USER: "root"
+          DB_PASSWORD: "rootsecret"
+          DB_NAME: "bodyfast_db"
+          REDIS_URL: "redis://127.0.0.1:6379"
+          JWT_ACCESS_SECRET: "test_jwt_access_secret_key_32_characters_long"
+          JWT_REFRESH_SECRET: "test_jwt_refresh_secret_key_32_characters_long"
+          ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        run: |
+          cd auth_module
+          node -e "import('./server.js').then(m => m.buildApp({ skipRateLimit: true })).then(app => app.ready()).then(app => app.inject({ method: 'GET', url: '/openapi.json' })).then(res => { if (res.statusCode !== 200) process.exit(1); console.log('OpenAPI spec endpoint validated successfully!'); process.exit(0); })"

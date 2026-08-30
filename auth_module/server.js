@@ -5,6 +5,8 @@ import cors             from '@fastify/cors';
 import helmet           from '@fastify/helmet';
 import jwtPlugin        from '@fastify/jwt';
 import rateLimit        from '@fastify/rate-limit';
+import fastifySwagger   from '@fastify/swagger';
+import fastifySwaggerUi from '@fastify/swagger-ui';
 
 import { config }       from './config/index.js';
 import { pool }         from './db/pool.js';
@@ -16,106 +18,142 @@ import { deviceRoutes } from './routes/device.routes.js';
 
 // ── Build app ──────────────────────────────────────────────────────────────
 
-const fastify = Fastify({
-  logger: {
-    level: config.isDev ? 'debug' : 'info',
-    transport: config.isDev
-      ? { target: 'pino-pretty', options: { colorize: true } }
-      : undefined,
-  },
-  trustProxy: true,
-});
+export async function buildApp(opts = {}) {
+  const fastify = Fastify({
+    logger: opts.logger ?? {
+      level: config.isDev ? 'debug' : 'info',
+      transport: config.isDev
+        ? { target: 'pino-pretty', options: { colorize: true } }
+        : undefined,
+    },
+    trustProxy: true,
+  });
 
-// ── Security plugins ───────────────────────────────────────────────────────
+  // ── Security plugins ───────────────────────────────────────────────────────
 
-await fastify.register(helmet, { global: true });
+  await fastify.register(helmet, { global: true });
 
-await fastify.register(cors, {
-  origin:      config.isDev ? '*' : ['https://yourdomain.com'],
-  credentials: true,
-});
+  await fastify.register(cors, {
+    origin:      config.isDev ? '*' : ['https://yourdomain.com'],
+    credentials: true,
+  });
 
-await fastify.register(jwtPlugin, {
-  secret: config.jwt.accessSecret,
-});
+  await fastify.register(jwtPlugin, {
+    secret: config.jwt.accessSecret,
+  });
 
-// ── Rate limiting ──────────────────────────────────────────────────────────
+  // ── Rate limiting ──────────────────────────────────────────────────────────
 
-await fastify.register(rateLimit, {
-  global:     true,
-  max:        100,
-  timeWindow: '1 minute',
-  redis:      redis,
-  keyGenerator: (req) => req.ip,
-  errorResponseBuilder: () => ({
-    error: 'Too Many Requests',
-    message: 'Rate limit exceeded. Please slow down.',
-    retryAfter: 60,
-  }),
-});
-
-// ── Global error handler ───────────────────────────────────────────────────
-
-fastify.setErrorHandler((error, request, reply) => {
-  const status = error.statusCode ?? 500;
-
-  if (status === 500 && !config.isDev) {
-    fastify.log.error(error);
-    return reply.status(500).send({ error: 'Internal server error' });
+  if (opts.skipRateLimit !== true) {
+    await fastify.register(rateLimit, {
+      global:     true,
+      max:        100,
+      timeWindow: '1 minute',
+      redis:      redis,
+      keyGenerator: (req) => req.ip,
+      errorResponseBuilder: () => ({
+        error: 'Too Many Requests',
+        message: 'Rate limit exceeded. Please slow down.',
+        retryAfter: 60,
+      }),
+    });
   }
 
-  return reply.status(status).send({
-    error:   error.message,
-    ...(error.details && { details: error.details }),
+  // ── Swagger / OpenAPI documentation ───────────────────────────────────────
+
+  await fastify.register(fastifySwagger, {
+    openapi: {
+      openapi: '3.0.3',
+      info: {
+        title: 'Upvaas App Auth API',
+        description: 'iOS Auth API with full MFA support, device management, and password reset endpoints.',
+        version: '1.0.0',
+      },
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+          },
+        },
+      },
+    },
   });
-});
 
-// ── Routes ─────────────────────────────────────────────────────────────────
+  await fastify.register(fastifySwaggerUi, {
+    routePrefix: '/documentation',
+    uiConfig: {
+      docExpansion: 'list',
+      deepLinking: false,
+    },
+  });
 
-fastify.get('/health', async () => {
-  const [dbOk] = await pool.execute('SELECT 1').then(() => [true]).catch(() => [false]);
-  const redisOk = await redis.ping().then(() => true).catch(() => false);
-  return {
-    status:    dbOk && redisOk ? 'ok' : 'degraded',
-    mariadb:   dbOk    ? 'ok' : 'error',
-    redis:     redisOk ? 'ok' : 'error',
-    timestamp: new Date().toISOString(),
-  };
-});
+  // Expose OpenAPI spec JSON directly
+  fastify.get('/openapi.json', async () => {
+    return fastify.swagger();
+  });
 
-await fastify.register(authRoutes,   { prefix: '/auth' });
-await fastify.register(mfaRoutes,    { prefix: '/mfa'  });
-await fastify.register(deviceRoutes, { prefix: '/devices' });
+  // ── Global error handler ───────────────────────────────────────────────────
 
-// ── Boot ───────────────────────────────────────────────────────────────────
+  fastify.setErrorHandler((error, request, reply) => {
+    const status = error.statusCode ?? 500;
 
-async function start() {
-  try {
-    // Connect Redis
-    await redis.connect();
-    fastify.log.info('Redis connected');
+    if (status === 500 && !config.isDev) {
+      fastify.log.error(error);
+      return reply.status(500).send({ error: 'Internal server error' });
+    }
 
-    // Verify DB pool
-    await pool.execute('SELECT 1');
-    fastify.log.info('MariaDB connected');
+    return reply.status(status).send({
+      error:   error.message,
+      ...(error.details && { details: error.details }),
+    });
+  });
 
-    await fastify.listen({ port: config.port, host: '0.0.0.0' });
-    fastify.log.info(`Server listening on :${config.port}`);
-  } catch (err) {
-    fastify.log.error(err);
-    process.exit(1);
+  // ── Health Route ───────────────────────────────────────────────────────────
+
+  fastify.get('/health', async () => {
+    const [dbOk] = await pool.execute('SELECT 1').then(() => [true]).catch(() => [false]);
+    const redisOk = await redis.ping().then(() => true).catch(() => false);
+    return {
+      status:    dbOk && redisOk ? 'ok' : 'degraded',
+      mariadb:   dbOk    ? 'ok' : 'error',
+      redis:     redisOk ? 'ok' : 'error',
+      timestamp: new Date().toISOString(),
+    };
+  });
+
+  // ── Routes ─────────────────────────────────────────────────────────────────
+
+  await fastify.register(authRoutes,   { prefix: '/auth' });
+  await fastify.register(mfaRoutes,    { prefix: '/mfa'  });
+  await fastify.register(deviceRoutes, { prefix: '/devices' });
+
+  return fastify;
+}
+
+// ── Boot server if main module ──────────────────────────────────────────────
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  async function start() {
+    try {
+      await redis.connect();
+      const app = await buildApp();
+      await app.listen({ port: config.port, host: '0.0.0.0' });
+      app.log.info(`Server listening on :${config.port}`);
+    } catch (err) {
+      console.error(err);
+      process.exit(1);
+    }
   }
-}
 
-// Graceful shutdown
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, async () => {
-    fastify.log.info(`${sig} received — shutting down`);
-    await fastify.close();
-    await redis.quit();
-    await pool.end();
-    process.exit(0);
-  });
-}
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, async () => {
+      await redis.quit();
+      await pool.end();
+      process.exit(0);
+    });
+  }
 
-start();
+  start();
+}

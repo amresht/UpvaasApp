@@ -1,6 +1,6 @@
 -- =========================================================
--- BodyFast-style Mobile App Database Schema (MySQL 8.0+)
--- Covers: Users/Auth, Fasting Timer & History, Weight Tracking,
+-- BodyFast-style Mobile App Database Schema (MySQL 8.0+ / MariaDB 11+)
+-- Covers: Users/Auth, MFA, Devices, Sessions, Fasting Timer & History, Weight Tracking,
 --         Water Logging, Fasting Plans/Programs, Subscriptions & Payments
 -- =========================================================
 
@@ -15,47 +15,137 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- 1. USERS & AUTHENTICATION
 -- =========================================================
 
-CREATE TABLE users (
-    user_id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    email               VARCHAR(255) NOT NULL UNIQUE,
-    phone_number        VARCHAR(20)  NULL UNIQUE,
-    password_hash       VARCHAR(255) NULL,         -- NULL if social-login only
-    auth_provider        ENUM('local','google','apple','facebook') NOT NULL DEFAULT 'local',
-    provider_user_id     VARCHAR(255) NULL,         -- ID from social provider
-    full_name            VARCHAR(150) NULL,
-    gender               ENUM('male','female','other','prefer_not_to_say') DEFAULT 'prefer_not_to_say',
-    date_of_birth        DATE NULL,
-    height_cm            DECIMAL(5,2) NULL,
-    activity_level       ENUM('sedentary','light','moderate','active','very_active') DEFAULT 'moderate',
-    timezone             VARCHAR(64) DEFAULT 'UTC',
-    unit_preference       ENUM('metric','imperial') DEFAULT 'metric',
-    profile_image_url    VARCHAR(500) NULL,
-    is_active            BOOLEAN DEFAULT TRUE,
-    is_email_verified     BOOLEAN DEFAULT FALSE,
-    last_login_at         DATETIME NULL,
-    created_at           DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at           DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+CREATE TABLE IF NOT EXISTS users (
+    id                 BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    uuid               VARCHAR(36) NOT NULL DEFAULT (UUID()),
+    email              VARCHAR(255) NOT NULL UNIQUE,
+    phone              VARCHAR(20)  NULL UNIQUE,
+    password_hash      VARCHAR(255) NULL,         -- NULL if social-login only
+    auth_provider       ENUM('local','google','apple','facebook') NOT NULL DEFAULT 'local',
+    provider_user_id    VARCHAR(255) NULL,         -- ID from social provider
+    full_name           VARCHAR(150) NULL,
+    gender              ENUM('male','female','other','prefer_not_to_say') DEFAULT 'prefer_not_to_say',
+    date_of_birth       DATE NULL,
+    height_cm           DECIMAL(5,2) NULL,
+    activity_level      ENUM('sedentary','light','moderate','active','very_active') DEFAULT 'moderate',
+    timezone            VARCHAR(64) DEFAULT 'UTC',
+    unit_preference      ENUM('metric','imperial') DEFAULT 'metric',
+    profile_image_url   VARCHAR(500) NULL,
+    is_active           BOOLEAN DEFAULT TRUE,
+    is_email_verified    BOOLEAN DEFAULT FALSE,
+    is_locked           BOOLEAN DEFAULT FALSE,
+    locked_until        DATETIME NULL,
+    failed_login_count  INT UNSIGNED DEFAULT 0,
+    mfa_enabled         BOOLEAN DEFAULT FALSE,
+    last_login_at        DATETIME NULL,
+    deleted_at          DATETIME NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_users_email (email),
+    INDEX idx_users_uuid (uuid),
     INDEX idx_users_provider (auth_provider, provider_user_id)
 ) ENGINE=InnoDB;
 
--- Refresh / session tokens for mobile auth
-CREATE TABLE user_sessions (
-    session_id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+-- Active user login sessions / refresh tokens
+CREATE TABLE IF NOT EXISTS sessions (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id             BIGINT UNSIGNED NOT NULL,
-    refresh_token        VARCHAR(512) NOT NULL UNIQUE,
-    device_id            VARCHAR(255) NULL,
-    device_type          ENUM('ios','android','web') NULL,
-    push_token            VARCHAR(255) NULL,         -- for push notifications
-    ip_address            VARCHAR(45) NULL,
-    expires_at            DATETIME NOT NULL,
-    created_at            DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
-    INDEX idx_sessions_user (user_id)
+    device_id           VARCHAR(255) NULL,
+    refresh_token_hash  VARCHAR(255) NOT NULL UNIQUE,
+    mfa_verified        BOOLEAN DEFAULT FALSE,
+    mfa_method_id       BIGINT UNSIGNED NULL,
+    is_active           BOOLEAN DEFAULT TRUE,
+    expires_at          DATETIME NOT NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_sessions_user (user_id),
+    INDEX idx_sessions_refresh (refresh_token_hash)
+) ENGINE=InnoDB;
+
+-- Multi-Factor Authentication methods (TOTP, SMS, Email, etc.)
+CREATE TABLE IF NOT EXISTS mfa_methods (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    method_type         ENUM('totp', 'sms', 'email', 'backup_code') NOT NULL,
+    totp_secret         TEXT NULL,
+    is_primary          BOOLEAN DEFAULT FALSE,
+    is_verified         BOOLEAN DEFAULT FALSE,
+    friendly_name       VARCHAR(100) NULL,
+    last_used_at        DATETIME NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    UNIQUE KEY uq_user_method (user_id, method_type)
+) ENGINE=InnoDB;
+
+-- OTP challenges for SMS / Email verification
+CREATE TABLE IF NOT EXISTS otp_challenges (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    otp_hash            VARCHAR(255) NOT NULL,
+    purpose             VARCHAR(50) NOT NULL,
+    destination         VARCHAR(255) NULL,
+    expires_at          DATETIME NOT NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_otp_user_purpose (user_id, purpose)
+) ENGINE=InnoDB;
+
+-- Emergency single-use MFA backup codes
+CREATE TABLE IF NOT EXISTS mfa_backup_codes (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    code_hash           VARCHAR(255) NOT NULL,
+    used_at             DATETIME NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_backup_user (user_id)
+) ENGINE=InnoDB;
+
+-- Password reset tokens
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    token_hash          VARCHAR(255) NOT NULL UNIQUE,
+    is_used             BOOLEAN DEFAULT FALSE,
+    expires_at          DATETIME NOT NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_reset_token (token_hash)
+) ENGINE=InnoDB;
+
+-- Registered user devices
+CREATE TABLE IF NOT EXISTS user_devices (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    device_id           VARCHAR(255) NOT NULL,
+    device_name         VARCHAR(100) NULL,
+    model               VARCHAR(100) NULL,
+    os_version          VARCHAR(50) NULL,
+    app_version         VARCHAR(50) NULL,
+    is_trusted          BOOLEAN DEFAULT FALSE,
+    trusted_at          DATETIME NULL,
+    last_seen_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    UNIQUE KEY uq_user_device (user_id, device_id)
+) ENGINE=InnoDB;
+
+-- Audit logging for security / authentication events
+CREATE TABLE IF NOT EXISTS auth_audit_log (
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id             BIGINT UNSIGNED NOT NULL,
+    event_type          VARCHAR(50) NOT NULL,
+    metadata            JSON NULL,
+    created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_audit_user (user_id),
+    INDEX idx_audit_event (event_type)
 ) ENGINE=InnoDB;
 
 -- User personal goals (weight goal, fasting goal hours, water goal ml, etc.)
-CREATE TABLE user_goals (
+CREATE TABLE IF NOT EXISTS user_goals (
     goal_id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id              BIGINT UNSIGNED NOT NULL,
     goal_type             ENUM('weight_loss','weight_gain','maintain_weight','muscle_gain','general_health') DEFAULT 'weight_loss',
@@ -66,7 +156,7 @@ CREATE TABLE user_goals (
     weekly_fasting_target_hours INT NULL,            -- e.g. total fasting hours/week goal
     created_at            DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at            DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_goals_user (user_id)
 ) ENGINE=InnoDB;
 
@@ -74,7 +164,7 @@ CREATE TABLE user_goals (
 -- 2. FASTING PLANS / PROGRAMS (catalog of methods like 16:8, 18:6, 5:2, OMAD)
 -- =========================================================
 
-CREATE TABLE fasting_plans (
+CREATE TABLE IF NOT EXISTS fasting_plans (
     plan_id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     plan_name             VARCHAR(100) NOT NULL,       -- e.g. "16:8", "18:6", "20:4", "5:2", "OMAD"
     description           TEXT NULL,
@@ -88,7 +178,7 @@ CREATE TABLE fasting_plans (
 ) ENGINE=InnoDB;
 
 -- Multi-day structured programs (e.g. "21-Day Beginner Program") that bundle plans + content
-CREATE TABLE fasting_programs (
+CREATE TABLE IF NOT EXISTS fasting_programs (
     program_id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     title                  VARCHAR(150) NOT NULL,
     description            TEXT NULL,
@@ -101,7 +191,7 @@ CREATE TABLE fasting_programs (
 ) ENGINE=InnoDB;
 
 -- Day-by-day schedule within a program, referencing a fasting_plan for that day
-CREATE TABLE program_days (
+CREATE TABLE IF NOT EXISTS program_days (
     program_day_id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     program_id              BIGINT UNSIGNED NOT NULL,
     day_number               INT NOT NULL,               -- 1, 2, 3...
@@ -113,7 +203,7 @@ CREATE TABLE program_days (
 ) ENGINE=InnoDB;
 
 -- A user enrolling in a program
-CREATE TABLE user_program_enrollments (
+CREATE TABLE IF NOT EXISTS user_program_enrollments (
     enrollment_id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id                  BIGINT UNSIGNED NOT NULL,
     program_id               BIGINT UNSIGNED NOT NULL,
@@ -121,17 +211,17 @@ CREATE TABLE user_program_enrollments (
     current_day               INT DEFAULT 1,
     status                    ENUM('active','completed','abandoned') DEFAULT 'active',
     created_at                DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (program_id) REFERENCES fasting_programs(program_id),
     INDEX idx_enrollment_user (user_id)
 ) ENGINE=InnoDB;
 
 -- User's default/preferred plan (for quick-start timer)
-CREATE TABLE user_plan_preferences (
+CREATE TABLE IF NOT EXISTS user_plan_preferences (
     user_id                  BIGINT UNSIGNED PRIMARY KEY,
     preferred_plan_id         BIGINT UNSIGNED NULL,
     updated_at                 DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (preferred_plan_id) REFERENCES fasting_plans(plan_id)
 ) ENGINE=InnoDB;
 
@@ -139,7 +229,7 @@ CREATE TABLE user_plan_preferences (
 -- 3. FASTING TIMER / SESSIONS (the core feature)
 -- =========================================================
 
-CREATE TABLE fasting_sessions (
+CREATE TABLE IF NOT EXISTS fasting_sessions (
     session_id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id                  BIGINT UNSIGNED NOT NULL,
     plan_id                  BIGINT UNSIGNED NULL,        -- chosen plan, NULL if custom
@@ -154,15 +244,14 @@ CREATE TABLE fasting_sessions (
     stage_reached              VARCHAR(100) NULL,            -- e.g. "Fat Burning", "Ketosis", "Autophagy"
     created_at                DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (plan_id) REFERENCES fasting_plans(plan_id),
     INDEX idx_sessions_user_start (user_id, start_time),
     INDEX idx_sessions_status (status)
 ) ENGINE=InnoDB;
 
--- Optional: stages metadata (fat burning, ketosis, autophagy) tied to elapsed hours,
--- used to show progress visuals during a running fast
-CREATE TABLE fasting_stages (
+-- Stages metadata (fat burning, ketosis, autophagy) tied to elapsed hours
+CREATE TABLE IF NOT EXISTS fasting_stages (
     stage_id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     stage_name               VARCHAR(100) NOT NULL,        -- e.g. "Fat Burning"
     starts_at_hour             DECIMAL(4,1) NOT NULL,        -- hours since fast start
@@ -174,7 +263,7 @@ CREATE TABLE fasting_stages (
 -- 4. WEIGHT / BODY TRACKING
 -- =========================================================
 
-CREATE TABLE weight_logs (
+CREATE TABLE IF NOT EXISTS weight_logs (
     weight_log_id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id                  BIGINT UNSIGNED NOT NULL,
     weight_kg                  DECIMAL(5,2) NOT NULL,
@@ -185,7 +274,7 @@ CREATE TABLE weight_logs (
     note                       VARCHAR(255) NULL,
     source                     ENUM('manual','smart_scale','healthkit','google_fit') DEFAULT 'manual',
     created_at                 DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE KEY uq_user_log_date (user_id, logged_at),  -- one canonical entry per day
     INDEX idx_weight_user_date (user_id, logged_at)
 ) ENGINE=InnoDB;
@@ -194,13 +283,13 @@ CREATE TABLE weight_logs (
 -- 5. WATER LOGGING
 -- =========================================================
 
-CREATE TABLE water_logs (
+CREATE TABLE IF NOT EXISTS water_logs (
     water_log_id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id                    BIGINT UNSIGNED NOT NULL,
     amount_ml                   INT NOT NULL,
     logged_at                   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     drink_type                  ENUM('water','tea','coffee_black','sparkling_water','other') DEFAULT 'water',
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_water_user_date (user_id, logged_at)
 ) ENGINE=InnoDB;
 
@@ -208,7 +297,7 @@ CREATE TABLE water_logs (
 -- 6. SUBSCRIPTIONS & PAYMENTS
 -- =========================================================
 
-CREATE TABLE subscription_plans (
+CREATE TABLE IF NOT EXISTS subscription_plans (
     sub_plan_id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     plan_code                    VARCHAR(50) NOT NULL UNIQUE,   -- e.g. "monthly", "yearly", "lifetime"
     plan_name                    VARCHAR(100) NULL,
@@ -220,7 +309,7 @@ CREATE TABLE subscription_plans (
     created_at                    DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
-CREATE TABLE user_subscriptions (
+CREATE TABLE IF NOT EXISTS user_subscriptions (
     user_subscription_id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id                       BIGINT UNSIGNED NOT NULL,
     sub_plan_id                    BIGINT UNSIGNED NOT NULL,
@@ -233,13 +322,13 @@ CREATE TABLE user_subscriptions (
     cancelled_at                    DATETIME NULL,
     created_at                      DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at                      DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (sub_plan_id) REFERENCES subscription_plans(sub_plan_id),
     INDEX idx_user_sub_user (user_id),
     INDEX idx_user_sub_status (status)
 ) ENGINE=InnoDB;
 
-CREATE TABLE payment_transactions (
+CREATE TABLE IF NOT EXISTS payment_transactions (
     transaction_id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_subscription_id              BIGINT UNSIGNED NOT NULL,
     amount                            DECIMAL(8,2) NOT NULL,
