@@ -1,0 +1,28 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "jest --coverage"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/amresht/UpvaasApp.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/amresht/UpvaasApp/issues"
+  },
+  "homepage": "https://github.com/amresht/UpvaasApp#readme",
+  "dependencies": {
+    "aws-sdk": "^2.1693.0",
+    "bcrypt": "^6.0.0"
+  },
+  "devDependencies": {
+    "jest": "^30.4.2"
+  }
+}
